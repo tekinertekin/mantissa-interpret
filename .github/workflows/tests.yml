@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install numpy pytest
+      - run: python -m pip install numpy pytest pytest-github-actions-annotate-failures
       - run: make -C mantissa lib
       - run: python -m pytest -q
         working-directory: mantissa-interpret
