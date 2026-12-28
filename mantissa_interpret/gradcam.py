@@ -13,90 +13,86 @@ conv layer's output on the way up, backpropagate the target logit down to that
 same layer to get its gradient, and combine.
 """
 import numpy as np
-from mantissa_cnn.layers import Conv2D
+from mantissa_cnn.layers import Conv2D, MaxPool2D
+
+from ._common import backward, check_class, check_image, forward, scale_to_peak
 
 __all__ = ["grad_cam"]
 
 
-def _bilinear(cam, out_hw):
-    """Bilinearly resize a 2-D map to (H, W). Dependency-free."""
-    H, W = out_hw
-    h, w = cam.shape
-    if (h, w) == (H, W):
-        return cam.astype(np.float32)
-    ys = np.linspace(0.0, h - 1, H)
-    xs = np.linspace(0.0, w - 1, W)
-    y0 = np.floor(ys).astype(int); y1 = np.minimum(y0 + 1, h - 1)
-    x0 = np.floor(xs).astype(int); x1 = np.minimum(x0 + 1, w - 1)
-    wy = (ys - y0)[:, None].astype(np.float32)
-    wx = (xs - x0)[None, :].astype(np.float32)
-    top = cam[y0][:, x0] * (1 - wx) + cam[y0][:, x1] * wx
-    bot = cam[y1][:, x0] * (1 - wx) + cam[y1][:, x1] * wx
-    return (top * (1 - wy) + bot * wy).astype(np.float32)
+def _grid(layers, axis):
+    """(first, step): the pixel that cell 0 of the last layer's output is
+    centered on, and the distance between neighbouring cells, along one axis
+    (0 = height). An unpadded 5-wide kernel, for example, moves the first cell
+    two pixels in."""
+    first, step = 0.0, 1
+    for layer in layers:
+        if isinstance(layer, Conv2D):
+            size, pad = (layer.kh, layer.kw)[axis], layer.pad
+        elif isinstance(layer, MaxPool2D):
+            size, pad = layer.pool, 0
+        else:
+            raise ValueError(f"cannot place {type(layer).__name__} on the image")
+        first += step * ((size - 1) / 2 - pad)
+        step *= layer.stride
+    return first, step
 
 
-def grad_cam(model, image, target_class=None, target_layer=None):
+def _upsample(cam, grids, out_hw):
+    """Bilinear interpolation of the cells at their true positions; pixels
+    beyond the outermost centers take the nearest cell's value."""
+    for axis, ((first, step), size) in enumerate(zip(grids, out_hw)):
+        n = cam.shape[axis]
+        at = np.clip((np.arange(size) - first) / step, 0, n - 1)
+        low = np.floor(at).astype(int)
+        high = np.minimum(low + 1, n - 1)
+        part = (at - low).reshape((-1, 1) if axis == 0 else (1, -1))
+        cam = cam.take(low, axis) * (1 - part) + cam.take(high, axis) * part
+    return cam
+
+
+def grad_cam(model, image, target_class=None, target_layer=None, normalize=True):
     """Grad-CAM heatmap for one image.
 
     Parameters
     ----------
     model : fitted ``mantissa_cnn.Sequential``
-    image : array (C, H, W), float32
+    image : array (C, H, W), float32 (or uint8, scaled to [0, 1])
     target_class : int, optional
         Class to explain. ``None`` uses the predicted class.
     target_layer : int or Conv2D, optional
         Which convolutional layer to read. ``None`` uses the *last* Conv2D
-        (the standard, most class-specific choice).
+        (the standard, most class-specific choice). A number is an index into
+        ``model.layers`` and may be negative.
+    normalize : bool
+        False returns the weighted activations themselves; the default scales
+        their peak to 1.
 
     Returns
     -------
-    heat : array (H, W), float32 in [0, 1]
+    heat : array (H, W), float32
     """
-    image = np.ascontiguousarray(image, dtype=np.float32)
-    if image.ndim != 3:
-        raise ValueError(f"image must be (C, H, W), got shape {image.shape}")
-    C, H, W = image.shape
-    backend = model._backend
+    image = check_image(model, image)
     layers = model.layers
-
     if target_layer is None:
-        conv_idx = [i for i, l in enumerate(layers) if isinstance(l, Conv2D)]
-        if not conv_idx:
+        convs = [i for i, l in enumerate(layers) if isinstance(l, Conv2D)]
+        if not convs:
             raise ValueError("model has no Conv2D layer to run Grad-CAM on")
-        target_idx = conv_idx[-1]
-    elif isinstance(target_layer, int):
-        target_idx = target_layer
+        target = convs[-1]
+    elif isinstance(target_layer, Conv2D):
+        target = layers.index(target_layer)
     else:
-        target_idx = layers.index(target_layer)
+        target = range(len(layers))[target_layer]
+        if not isinstance(layers[target], Conv2D):
+            raise ValueError(f"target_layer {target_layer} is a "
+                             f"{type(layers[target]).__name__}, not a Conv2D")
 
-    # Forward, copying out the target layer's activation A (the engine reuses
-    # buffers in place, so we must copy, not alias).
-    A = None
-    h = image[None]
-    for i, layer in enumerate(layers):
-        h = layer.forward(h, backend)
-        if i == target_idx:
-            A = np.array(h)                       # (1, K, h', w')
-    logits = h
+    logits, A = forward(model, image, keep=target)                  # (K, h, w)
+    target_class = check_class(target_class, logits)
+    dA = backward(model, target_class, len(logits), down_to=target + 1)
 
-    if target_class is None:
-        target_class = int(logits[0].argmax())
-
-    dY = np.zeros_like(logits)
-    dY[0, target_class] = 1.0
-
-    # Backprop only down to the layer just above the target: the gradient
-    # handed into that layer's backward is d(logit_c)/d(A).
-    grad = dY
-    for i in range(len(layers) - 1, target_idx, -1):
-        grad = layers[i].backward(grad, backend, need_dx=True)
-    dA = np.array(grad)                            # (1, K, h', w')
-
-    alpha = dA.mean(axis=(2, 3))                   # (1, K) channel importances
-    cam = np.maximum((alpha[:, :, None, None] * A).sum(axis=1)[0], 0.0)  # (h', w')
-
-    cam = _bilinear(cam, (H, W))
-    peak = cam.max()
-    if peak > 0:
-        cam = cam / peak
-    return cam.astype(np.float32)
+    alpha = dA.mean(axis=(1, 2))                                    # (K,)
+    cam = np.maximum(np.tensordot(alpha, A, axes=1), 0.0)           # (h, w)
+    grids = [_grid(layers[:target + 1], axis) for axis in (0, 1)]
+    cam = _upsample(cam, grids, image.shape[1:])
+    return scale_to_peak(cam) if normalize else cam.astype(np.float32)

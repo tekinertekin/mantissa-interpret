@@ -9,7 +9,7 @@ trained on. No deep-learning framework is involved.
 
 Three methods, cheapest first:
 
-- ``occlusion_map``  — forward-only: slide a gray patch over the image and see
+- ``occlusion_map``  — forward-only: slide a blank patch over the image and see
   how much the target class probability drops. Model-agnostic, no gradients.
 - ``saliency_map``   — one backward pass: |gradient of the class score w.r.t.
   each input pixel|. Fine-grained but noisy.
@@ -25,5 +25,5 @@ from .occlusion import occlusion_map
 from .saliency import saliency_map
 from .gradcam import grad_cam
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = ["occlusion_map", "saliency_map", "grad_cam"]

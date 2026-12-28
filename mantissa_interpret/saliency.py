@@ -9,22 +9,27 @@ the input instead of stopping at the first layer's weights).
 """
 import numpy as np
 
+from ._common import backward, check_class, check_image, forward, scale_to_peak
+
 __all__ = ["saliency_map"]
 
 
-def saliency_map(model, image, target_class=None):
+def saliency_map(model, image, target_class=None, normalize=True):
     """Gradient-magnitude saliency heatmap for one image.
 
     Parameters
     ----------
     model : fitted ``mantissa_cnn.Sequential``
-    image : array (C, H, W), float32
+    image : array (C, H, W), float32 (or uint8, scaled to [0, 1])
     target_class : int, optional
         Class whose score to differentiate. ``None`` uses the predicted class.
+    normalize : bool
+        False returns the gradient magnitudes themselves; the default scales
+        their peak to 1.
 
     Returns
     -------
-    heat : array (H, W), float32 in [0, 1]
+    heat : array (H, W), float32
         Per-pixel ``|d score_c / d pixel|``, reduced over channels by max.
 
     Notes
@@ -33,33 +38,10 @@ def saliency_map(model, image, target_class=None):
     it isolates evidence for the class without the softmax coupling every class
     into the gradient.
     """
-    image = np.ascontiguousarray(image, dtype=np.float32)
-    if image.ndim != 3:
-        raise ValueError(f"image must be (C, H, W), got shape {image.shape}")
-    backend = model._backend
-
-    # Forward pass: each layer caches what its backward needs.
-    h = image[None]
-    for layer in model.layers:
-        h = layer.forward(h, backend)
-    logits = h                                    # (1, n_classes)
-
-    if target_class is None:
-        target_class = int(logits[0].argmax())
-
-    # Seed: d(logit_c) / d(logits) is the one-hot vector for c.
-    dY = np.zeros_like(logits)
-    dY[0, target_class] = 1.0
-
-    # Backprop to the input. need_dx=True on every layer (including the first,
-    # unlike training which stops at layer 0) so we get d(logit_c)/d(input).
-    grad = dY
-    for layer in reversed(model.layers):
-        grad = layer.backward(grad, backend, need_dx=True)
-    grad = np.asarray(grad)[0]                     # (C, H, W)
-
-    sal = np.abs(grad).max(axis=0)                 # (H, W)
-    peak = sal.max()
-    if peak > 0:
-        sal = sal / peak
-    return sal.astype(np.float32)
+    image = check_image(model, image)
+    logits, _ = forward(model, image)
+    target_class = check_class(target_class, logits)
+    # All the way to the pixels; training stops at the first layer's weights.
+    grad = backward(model, target_class, len(logits), down_to=0)     # (C, H, W)
+    heat = np.abs(grad).max(axis=0)
+    return scale_to_peak(heat) if normalize else heat
