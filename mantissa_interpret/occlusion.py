@@ -76,8 +76,7 @@ def occlusion_map(model, image, target_class=None, patch=7, stride=3, fill=0.0,
     windows = [(y, x) for y in _positions(H, patch, stride)
                for x in _positions(W, patch, stride)]
     # Row 0 of every batch is the untouched image, and batches keep their size
-    # to the end: the reference then takes the same path through the engine as
-    # the rows it is compared with, down to the last bit.
+    # to the end, so the reference is computed like the rows it is compared with.
     n_batches = -(-len(windows) // (_BATCH - 1))
     per_batch = -(-len(windows) // n_batches)       # even split, rounded up
     batch = np.empty((per_batch + 1, C, H, W), dtype=np.float32)
@@ -93,7 +92,10 @@ def occlusion_map(model, image, target_class=None, patch=7, stride=3, fill=0.0,
         target_class = check_class(target_class, z[0])
         value = (z if score == "logit" else _softmax(z))[:, target_class]
         for row, (y, x) in enumerate(part, start=1):
-            heat[y:y + patch, x:x + patch] += value[0] - value[row]
+            # Some BLAS kernels round a row by its place in the batch, and
+            # scaling to the peak would turn that noise into a map.
+            if not np.array_equal(batch[row], image):
+                heat[y:y + patch, x:x + patch] += value[0] - value[row]
             count[y:y + patch, x:x + patch] += 1
 
     # Average over the windows that covered a pixel. With stride > patch some

@@ -126,6 +126,16 @@ def test_hiding_nothing_changes_nothing():
         assert not heat.any()
 
 
+def test_rounding_noise_between_rows_is_not_a_map(monkeypatch):
+    def noisy(layers, X, shape, *args, **kwargs):
+        z = np.zeros((len(X),) + shape, dtype=np.float32)
+        z[:, 0] = np.arange(len(X)) * 1e-7
+        return z
+    monkeypatch.setattr("mantissa_interpret.occlusion.infer", noisy)
+    image = np.full((1, 28, 28), 0.25, dtype=np.float32)
+    assert not occlusion_map(models.lenet5(backend="numpy"), image, 0, fill=0.25).any()
+
+
 @pytest.mark.parametrize("method", METHODS)
 def test_common_contract(method):
     net, image = small_net(), picture()
