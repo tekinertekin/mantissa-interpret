@@ -12,9 +12,8 @@ bright where the pixels mattered for the class, dark where they did not.
 
 Everything runs on a fitted [`mantissa_cnn.Sequential`](https://github.com/tekinertekin/mantissa-cnn)
 model, using the model's **own forward and backward passes through the mantissa
-C engine** — the same engine it was trained on. There is no PyTorch/TensorFlow
-dependency: the heatmaps come out of the same low-precision C kernels that
-produced the prediction.
+C engine** — the same float32 kernels it was trained with. There is no
+PyTorch/TensorFlow dependency.
 
 ## The mantissa family
 
@@ -88,7 +87,10 @@ engine). For plotting the heatmaps, `pip install mantissa-interpret[viz]`.
 | `grad_cam` | one backward pass | per-region (smooth) | **yes** | activations + their gradient at a conv layer |
 
 Each takes a fitted model and a single `(C, H, W)` image and returns a 2-D
-heatmap normalized to `[0, 1]`, aligned to the input.
+heatmap of the same height and width. By default its strongest pixel is 1, which
+says where to look but not how strong the evidence is: a map for a class the
+model never considered gets the same bright peak. To compare maps, pass
+`normalize=False` and use one scale.
 
 ### Occlusion — `occlusion_map`
 
@@ -103,8 +105,10 @@ heat = occlusion_map(net, image, target_class=7, patch=7, stride=3)
 ```
 
 Only forward passes — model-agnostic and dead simple, but coarse (patch-sized)
-and its cost scales with the number of windows. All occluded copies are run in
-a single batched forward pass.
+and its cost scales with the number of windows. They run in batches of up to 63
+next to the untouched image, so memory does not grow with their number. A
+probability near 1 barely moves even when the model has become much less sure;
+`score="logit"` measures the drop before the softmax.
 
 ### Saliency — `saliency_map`
 
@@ -128,7 +132,9 @@ At a convolutional layer, each channel is a learned feature detector over a
 coarse grid. Grad-CAM weights every channel by the average gradient of the
 target logit w.r.t. that channel's activation (how much "more of this feature"
 raises the class score), sums the channels with those weights, keeps the
-positive part, and upsamples to the image. We capture the layer's activation on
+positive part, and upsamples to the image. Each cell is placed at the pixel its
+convolutions are centered on: in LeNet-5 the first one is 4.5 pixels in from the
+edge, not in the corner. We capture the layer's activation on
 the forward pass and backpropagate the logit down to that same layer for the
 gradient — then combine.
 
@@ -156,16 +162,14 @@ as their math predicts:
   the class the most;
 - **saliency** — the finest detail, tracing individual strokes, but visibly
   noisy (the raw per-pixel gradient);
-- **Grad-CAM** — a smooth region over the class-defining strokes (the 7's
-  diagonal, the 2's base, the 9's loop), with the least clutter.
+- **Grad-CAM** — smooth regions along class-defining strokes (the 7's diagonal,
+  the lower bow of the 3), but also some background in the corners, where the
+  last convolution's channels are not zero on black pixels.
 
-Grad-CAM is also **class-discriminative** — ask it about a different target
-class on the *same* image and the map moves:
+Ask Grad-CAM about a different class on the *same* image and the map changes. On
+a shared color scale, there is next to no evidence for a 0 in this 7:
 
 ![Grad-CAM for two different target classes on the same 7](https://raw.githubusercontent.com/tekinertekin/mantissa-interpret/main/assets/gradcam_classes.png)
-
-All of this — feature maps, gradients, the optimization-free attribution — comes
-out of the same low-precision C kernels the model was trained on.
 
 ## License
 

@@ -22,7 +22,7 @@ from mantissa_interpret import occlusion_map, saliency_map, grad_cam
 def _overlay(ax, base, heat=None, title=None):
     ax.imshow(base, cmap="gray")
     if heat is not None:
-        ax.imshow(heat, cmap="jet", alpha=0.5)
+        ax.imshow(heat, cmap="jet", alpha=0.5, vmin=0, vmax=1)
     if title:
         ax.set_title(title, fontsize=10)
     ax.set_xticks([]); ax.set_yticks([])
@@ -69,8 +69,12 @@ def main():
     others = [c for c in range(10) if c != true][:2]
     fig2, ax2 = plt.subplots(1, 3, figsize=(6, 2.2))
     _overlay(ax2[0], img[0], None, f"input (true {true})")
-    _overlay(ax2[1], img[0], grad_cam(net, img, target_class=true), f"Grad-CAM · class {true}")
-    _overlay(ax2[2], img[0], grad_cam(net, img, target_class=others[0]), f"Grad-CAM · class {others[0]}")
+    # Raw maps on one color scale: normalized ones would each peak at 1, and
+    # weak evidence for the wrong class would look as strong as the real one.
+    cams = [grad_cam(net, img, target_class=c, normalize=False)
+            for c in (true, others[0])]
+    for ax, cam, c in zip(ax2[1:], cams, (true, others[0])):
+        _overlay(ax, img[0], cam / max(m.max() for m in cams), f"Grad-CAM · class {c}")
     fig2.suptitle("Grad-CAM is class-discriminative", fontsize=11)
     fig2.tight_layout()
     out2 = os.path.join(os.path.dirname(__file__), os.pardir, "assets", "gradcam_classes.png")
