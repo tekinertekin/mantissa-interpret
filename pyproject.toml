@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mantissa-interpret"
-version = "0.1.0"
+version = "0.2.0"
 description = "CNN interpretability on the mantissa C engine: occlusion, saliency and Grad-CAM"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -14,9 +14,9 @@ dependencies = [
     "numpy>=1.20",
     # Operates on a fitted mantissa_cnn.Sequential (its layers + backend), so
     # everything runs through the same C engine the model was trained on.
-    # mantissa-cnn transitively pulls in mantissa-nn and the mantissa-core
-    # engine. For the dev layout, `pip install -e ../cnn`.
-    "mantissa-cnn>=0.2.2",
+    # mantissa-cnn pulls in the mantissa-core engine.
+    "mantissa-nn>=0.2.0",
+    "mantissa-cnn>=0.3.0",
 ]
 
 [project.optional-dependencies]
@@ -31,3 +31,10 @@ Engine = "https://github.com/tekinertekin/mantissa"
 
 [tool.setuptools]
 packages = ["mantissa_interpret"]
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    # numpy 2.x on Apple Accelerate emits spurious FPE RuntimeWarnings from the
+    # BLAS matmul kernel even on finite inputs (see mantissa-cnn's pyproject).
+    "ignore:.*encountered in matmul:RuntimeWarning",
+]
