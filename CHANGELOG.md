@@ -4,7 +4,7 @@ Release notes for **mantissa-interpret**, newest first.
 
 ---
 
-## v0.2.0 — unreleased
+## v0.2.0 (December 29, 2026)
 
 - Grad-CAM cells are placed where their convolutions look. They used to be
   stretched to the image edges, up to 4.5 pixels off on LeNet-5.
